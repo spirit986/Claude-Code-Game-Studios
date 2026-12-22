@@ -1,0 +1,23 @@
+# Model and effort pins: where this variant differs from upstream.
+#
+# update-agent.sh writes this file. To edit it by hand: one row per agent or
+# skill, tab-separated, then run `bash tools/ue/convert.sh`. "-" keeps
+# upstream's value; "inherit" pins nothing (the session's model or effort).
+# Delete a row and that file goes back to upstream's lines at the next
+# convert.sh. An agent or skill upstream does not have keeps the lines in its
+# own file, whatever its row says.
+#
+# type	name	model	effort
+agent	creative-director	-	xhigh
+agent	lead-programmer	opus	-
+agent	producer	-	xhigh
+agent	technical-director	-	xhigh
+skill	brainstorm	opus	-
+skill	code-review	opus	-
+skill	create-architecture	opus	-
+skill	create-epics	opus	-
+skill	create-stories	opus	-
+skill	design-review	opus	-
+skill	design-system	opus	-
+skill	tech-debt	opus	-
+skill	vertical-slice	opus	-

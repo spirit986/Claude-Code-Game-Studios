@@ -3,6 +3,7 @@
 #
 #   bash tools/ue/convert.sh [--base <commit>]          rebuild, stage, then check
 #   bash tools/ue/convert.sh --check [--base <commit>]  check only; change nothing
+#   bash tools/ue/convert.sh --pins                     what update-agent.sh runs
 #
 # Every file convert.sh edits (ue_overlay_files in lib.sh) is rebuilt from
 # upstream's copy at <commit>, then edited, and the files it generates
@@ -14,10 +15,18 @@
 # the upstream release this branch last merged.
 #
 # It also deletes the paths in UE_DENY and everything upstream keeps under
-# .github/ (but not UE_OWN_GITHUB), and keeps the model: and effort: lines of
-# every skill and agent outside the lib.sh lists equal to upstream's, so a pin
-# removed from lib.sh does not linger. The checks also fail when upstream's
-# author is named anywhere but README.md's Credit section and UE_NAME_OK.
+# .github/ (but not UE_OWN_GITHUB). The checks also fail when upstream's author
+# is named anywhere but README.md's Credit section and UE_NAME_OK.
+#
+# Skills and agents are not rebuilt: only their model: and effort: lines are set,
+# to the row in tools/ue/model-pins.tsv or else to upstream's, and with them the
+# tier line of the director gates and agent specs. The rest of each file is
+# whatever this branch has. A merge conflict that is only about those lines is
+# resolved here.
+#
+# --pins applies model-pins.tsv to the files on disk and rebuilds
+# model-tiers.md. It stages nothing, leaves every other file alone and skips the
+# checks.
 #
 # Required edits fail when upstream moves the text they rely on; edits to docs
 # only warn. Upstream's files are read and compared as git blobs, and templates
@@ -37,12 +46,14 @@ MODE=convert; BASE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
+    --pins) MODE=pins ;;
     --base) [ $# -ge 2 ] || ue_die "--base needs a commit"; BASE="$2"; shift ;;
-    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } !/^#/ { exit } { print }' "$0"; exit 0 ;;
     *) ue_die "unknown option: $1 (try --help)" ;;
   esac
   shift
 done
+ue_load_pins
 RECORDED=""
 [ -f "$UE_BASE_FILE" ] && RECORDED="$(tr -d '\r' < "$UE_BASE_FILE" | awk 'NF && !/^#/ { print $1; exit }')"
 if [ -z "$BASE" ]; then
@@ -71,6 +82,9 @@ in_list() { local x="$1" y; shift; for y in "$@"; do [ "$x" = "$y" ] && return 0
 
 mapfile -t OVERLAY < <(ue_overlay_files | LC_ALL=C sort -u)
 GENERATED=("${UE_GENERATED[@]}")
+# Where the model: and effort: lines are read from: the index, or the files on disk.
+PINSRC=--cached
+if [ "$MODE" = pins ]; then OVERLAY=(.claude/docs/model-tiers.md); GENERATED=(); PINSRC=--worktree; fi
 declare -A IS_OVERLAY=()
 for f in "${OVERLAY[@]}"; do IS_OVERLAY["$f"]=1; done
 
@@ -82,24 +96,58 @@ AGENT_COUNT=${#AGENTS[@]}
 
 declare -A IN_BASE=() UP_M=() UP_E=() IX_M=() IX_E=()
 while IFS= read -r p; do IN_BASE["$p"]=1; done < <(git ls-tree -r --name-only "$BASE" -- .claude/agents .claude/skills)
-while IFS=$'\t' read -r p m e; do [ -n "$p" ] && { UP_M["$p"]="$m"; UP_E["$p"]="$e"; }; done < <(ue_pins "$BASE")
-while IFS=$'\t' read -r p m e; do [ -n "$p" ] && { IX_M["$p"]="$m"; IX_E["$p"]="$e"; }; done < <(ue_pins --cached)
+while IFS='|' read -r p m e; do [ -n "$p" ] && { UP_M["$p"]="$m"; UP_E["$p"]="$e"; }; done < <(ue_pins "$BASE")
+read_ix() {
+  local p m e
+  IX_M=(); IX_E=()
+  while IFS='|' read -r p m e; do [ -n "$p" ] && { IX_M["$p"]="$m"; IX_E["$p"]="$e"; }; done < <(ue_pins "$PINSRC")
+}
+read_ix
+declare -A IN_TREE=()
+for p in "${AGENTS[@]}" "${SKILLS[@]}"; do IN_TREE["$p"]=1; done
+for p in "${!PIN_M[@]}"; do
+  [ -n "${IN_BASE[$p]:-}${IN_TREE[$p]:-}" ] || [ -f "$p" ] \
+    || fail "$UE_PINS_FILE has a row for $p, which neither upstream $BSHORT nor this branch has: renamed upstream? Rename or delete the row"
+done
 
-# What model: and effort: a skill or agent should have: the lib.sh lists first,
-# then upstream's value, then (for a file upstream does not have) its own. The
+# What model: and effort: a skill or agent should have: its row in model-pins.tsv,
+# else upstream's value. A file upstream does not have keeps its own. The
 # answers go to WANT_M and WANT_E, not to stdout: a $(...) per file is a fork per
 # file, and forks are slow on Windows.
 want_pins() {
-  local p="$1" n
-  if [ -n "${IN_BASE[$p]:-}" ]; then WANT_M="${UP_M[$p]:-}"; WANT_E="${UP_E[$p]:-}"
-  else WANT_M="${IX_M[$p]:-}"; WANT_E="${IX_E[$p]:-}"; fi
-  case "$p" in
-    .claude/skills/*/SKILL.md) n="${p#.claude/skills/}"; n="${n%/SKILL.md}"; in_list "$n" "${UE_OPUS_SKILLS[@]}" && WANT_M=opus ;;
-    .claude/agents/*.md) n="${p#.claude/agents/}"; n="${n%.md}"
-      in_list "$n" "${UE_OPUS_AGENTS[@]}" && WANT_M=opus
-      in_list "$n" "${UE_XHIGH_AGENTS[@]}" && WANT_E=xhigh ;;
+  local p="$1"
+  if [ -z "${IN_BASE[$p]:-}" ]; then WANT_M="${IX_M[$p]:-}"; WANT_E="${IX_E[$p]:-}"; return 0; fi
+  WANT_M="${UP_M[$p]:-}"; WANT_E="${UP_E[$p]:-}"
+  case "${PIN_M[$p]:--}" in
+    -) ;;
+    inherit) [ -z "$WANT_M" ] || WANT_M=inherit ;;  # no model: line inherits already
+    *) WANT_M="${PIN_M[$p]}" ;;
   esac
-  return 0
+  case "${PIN_E[$p]:--}" in
+    -) ;;
+    inherit) WANT_E="" ;;  # effort: has no inherit value, so the line goes
+    *) WANT_E="${PIN_E[$p]}" ;;
+  esac
+}
+
+# Set the lines this variant decides in one file: model: and effort: in a skill or
+# agent, the tier line in a director gate or an agent's spec. $1 is the copy to
+# edit, $2 its path in the repository. Returns 1 for a file with no such line.
+set_lines() {
+  local x="$1" p="$2" a
+  case "$p" in
+    .claude/skills/*/SKILL.md|.claude/agents/*.md)
+      want_pins "$p"
+      ue_fm_set "$x" model "$WANT_M" && ue_fm_set "$x" effort "$WANT_E" ;;
+    .claude/docs/director-gates/*.md|studio-tests/agents/*.md)
+      a="${p##*/}"; a="${a%.md}"
+      case "$p" in .claude/*) a="$(sed -n -E 's/^Agent: `([^`]+)` \| Model tier: .*/\1/p' "$x" | head -1)" ;; esac
+      p=".claude/agents/$a.md"
+      [ -n "$a" ] && [ -n "${IN_BASE[$p]:-}${IN_TREE[$p]:-}" ] || return 1
+      want_pins "$p"
+      ue_set_tier "$x" "${WANT_M:-inherit}" ;;
+    *) return 1 ;;
+  esac
 }
 
 # --- The edits, applied to upstream's copy of each file --------------------------
@@ -369,10 +417,10 @@ edit_roster() {
 edit_model_tiers() {
   local x="$1" p n m e line
   local -a s_opus=() s_haiku=() s_other=() a_opus=() a_sonnet=() a_other=() effort=()
-  local s_sonnet=0 a_inherit=0
+  local s_sonnet=0 s_inherit=0 a_inherit=0
   for p in "${SKILLS[@]}"; do
     n="${p#.claude/skills/}"; n="/${n%/SKILL.md}"; want_pins "$p"; m="$WANT_M"; e="$WANT_E"
-    case "$m" in opus) s_opus+=("\`$n\`") ;; haiku) s_haiku+=("\`$n\`") ;; sonnet) s_sonnet=$((s_sonnet + 1)) ;; *) s_other+=("\`$n\`: ${m:-no model}") ;; esac
+    case "$m" in opus) s_opus+=("\`$n\`") ;; haiku) s_haiku+=("\`$n\`") ;; sonnet) s_sonnet=$((s_sonnet + 1)) ;; inherit) s_inherit=$((s_inherit + 1)) ;; *) s_other+=("\`$n\`: ${m:-no model}") ;; esac
     [ -n "$e" ] && effort+=("\`$n\` \`$e\`")
   done
   for p in "${AGENTS[@]}"; do
@@ -386,12 +434,13 @@ edit_model_tiers() {
     echo "> lists further down describe upstream and can name agents this variant removed."
     echo "> Overrides and notes: \`.claude/docs/ue-variant.md\`."
     echo ">"
-    echo "> - Skills on Opus (${#s_opus[@]}): $(join "${s_opus[@]}")"
+    [ "${#s_opus[@]}" -gt 0 ] && echo "> - Skills on Opus (${#s_opus[@]}): $(join "${s_opus[@]}")"
     [ "${#s_haiku[@]}" -gt 0 ] && echo "> - Skills on Haiku (${#s_haiku[@]}): $(join "${s_haiku[@]}")"
     [ "${#s_other[@]}" -gt 0 ] && echo "> - Other skills: $(join "${s_other[@]}")"
-    echo "> - Skills on Sonnet: the other $s_sonnet"
-    echo "> - Agents on Opus (${#a_opus[@]}): $(join "${a_opus[@]}")"
-    echo "> - Agents on Sonnet (${#a_sonnet[@]}): $(join "${a_sonnet[@]}")"
+    [ "$s_inherit" -gt 0 ] && echo "> - Skills on the session's model (\`inherit\`): $s_inherit"
+    [ "$s_sonnet" -gt 0 ] && echo "> - Skills on Sonnet: the other $s_sonnet"
+    [ "${#a_opus[@]}" -gt 0 ] && echo "> - Agents on Opus (${#a_opus[@]}): $(join "${a_opus[@]}")"
+    [ "${#a_sonnet[@]}" -gt 0 ] && echo "> - Agents on Sonnet (${#a_sonnet[@]}): $(join "${a_sonnet[@]}")"
     [ "${#a_other[@]}" -gt 0 ] && echo "> - Other agents: $(join "${a_other[@]}")"
     echo "> - Agents on the session's model (\`inherit\`): $a_inherit"
     echo "> - Effort pins: $(join "${effort[@]:-none}"); Sonnet runs at \`$UE_SONNET_EFFORT\` (\`modelSettings\` in \`.claude/settings.json\`)"
@@ -399,21 +448,6 @@ edit_model_tiers() {
   head -1 "$x" | grep -q '^# ' || ue_warn "model-tiers.md: no title line upstream; the generated section goes first"
   TIERS="$(cat "$STAGE/tiers")" awk 'NR == 1 { if (/^# /) { print; print ""; print ENVIRON["TIERS"]; next } else { print ENVIRON["TIERS"]; print "" } } { print }' \
     "$x" > "$x.t" && mv "$x.t" "$x"
-}
-
-edit_lp_gate() {
-  local x="$1" p="$2"
-  in_list lead-programmer "${UE_OPUS_AGENTS[@]}" || return 0
-  sed -i -E 's/^(Agent: `lead-programmer` \| Model tier: )Sonnet/\1Opus/' "$x"
-  grep -qE '^Agent: `lead-programmer` \| Model tier: Opus' "$x" || ue_warn "$p: the tier line changed upstream; not updated"
-}
-
-edit_lp_spec() {
-  local x="$1"
-  in_list lead-programmer "${UE_OPUS_AGENTS[@]}" || return 0
-  ue_replace_text "$x" 'Model tier is `sonnet` — frontmatter `model:` reads exactly `sonnet`' \
-    'Model tier is `opus` — frontmatter `model:` reads exactly `opus`' \
-    || ue_warn "studio-tests lead-programmer spec: the tier line changed upstream; not updated"
 }
 
 edit_catalog() {
@@ -425,13 +459,6 @@ edit_catalog() {
     !skip { print }' "$x" > "$x.t" && mv "$x.t" "$x"
   grep -qE '^[[:space:]]*- name: (godot|unity)-' "$x" \
     && fail "studio-tests/catalog.yaml: Godot/Unity entries remain (its section markers moved upstream)"
-}
-
-apply_pins() {
-  local x="$1" p="$2"
-  want_pins "$p"
-  ue_fm_set "$x" model "$WANT_M" && ue_fm_set "$x" effort "$WANT_E" \
-    || fail "$p: upstream's copy has no frontmatter"
 }
 
 # --- Build every overlay file into $STAGE/x ---------------------------------------
@@ -453,8 +480,6 @@ for p in "${OVERLAY[@]}"; do
     case "$p" in
       CLAUDE.md|.claude/settings.json|.claude/hooks/update-check.sh|.claude/skills/setup-engine/SKILL.md)
         fail "upstream $BSHORT no longer has $p, which convert.sh must edit: update tools/ue/convert.sh" ;;
-      .claude/skills/*|.claude/agents/*)
-        fail "upstream $BSHORT no longer has $p, which lib.sh names: renamed upstream? update the lists in tools/ue/lib.sh" ;;
       *) ue_warn "upstream $BSHORT no longer has $p; it is removed here too" ;;
     esac
     ABSENT["$p"]=1
@@ -470,11 +495,9 @@ for p in "${OVERLAY[@]}"; do
     .claude/skills/setup-engine/references/7.5-scaffold.md) edit_scaffold "$x" ;;
     .claude/docs/agent-roster.md) edit_roster "$x" ;;
     .claude/docs/model-tiers.md) edit_model_tiers "$x" ;;
-    .claude/docs/director-gates/lp-*.md) edit_lp_gate "$x" "$p" ;;
     studio-tests/catalog.yaml) edit_catalog "$x" ;;
-    studio-tests/agents/leads/lead-programmer.md) edit_lp_spec "$x" ;;
   esac
-  case "$p" in .claude/skills/*/SKILL.md|.claude/agents/*.md) apply_pins "$x" "$p" ;; esac
+  case "$p" in .claude/skills/*/SKILL.md) set_lines "$x" "$p" || fail "$p: upstream's copy has no frontmatter" ;; esac
 done
 # The generated files need no upstream copy (README.md reads one section of
 # upstream's README itself), so a conflict in one is resolved by writing it.
@@ -512,19 +535,55 @@ differing() {
   done
 }
 
-# Skills and agents outside the overlay whose model:/effort: drifted from upstream's.
-stale_pins() {
-  local p
+# Files outside the overlay whose model:, effort: or tier line is not the one
+# want_pins gives.
+stale_lines() {
+  local p a m
   for p in "${SKILLS[@]}" "${AGENTS[@]}"; do
     [ -n "${IS_OVERLAY[$p]:-}" ] && continue
-    [ -n "${IN_BASE[$p]:-}" ] || continue
     in_conflict "$p" && continue
-    if [ "${IX_M[$p]:-}" != "${UP_M[$p]:-}" ] || [ "${IX_E[$p]:-}" != "${UP_E[$p]:-}" ]; then printf '%s\n' "$p"; fi
+    want_pins "$p"
+    if [ "${IX_M[$p]:-}" != "$WANT_M" ] || [ "${IX_E[$p]:-}" != "$WANT_E" ]; then printf '%s\n' "$p"; fi
+  done
+  while IFS=$'\t' read -r p a m; do
+    ue_denied "$p" || in_conflict "$p" && continue
+    a=".claude/agents/$a.md"
+    [ -n "${IN_BASE[$a]:-}${IN_TREE[$a]:-}" ] || continue
+    want_pins "$a"; WANT_M="${WANT_M:-inherit}"
+    [ "$m" = "${WANT_M,,}" ] || printf '%s\n' "$p"
+  done < <(ue_tier_docs "$PINSRC")
+}
+
+# Git reports a conflict when upstream changed a line next to one this variant
+# sets (description: or allowed-tools: beside model:, say). Give all three
+# versions the lines this variant wants and merge again: what is left, if
+# anything, is a real conflict and stays for a person.
+resolve_line_conflicts() {
+  local p v ok
+  for p in "${!CONFLICTED[@]}"; do
+    [ -z "${IS_OVERLAY[$p]:-}" ] && ! ue_denied "$p" || continue
+    ok=1
+    for v in 1 2 3; do
+      git show ":$v:$p" > "$STAGE/v$v" 2>/dev/null && set_lines "$STAGE/v$v" "$p" || { ok=0; break; }
+    done
+    [ "$ok" -eq 1 ] && git merge-file -q -p "$STAGE/v2" "$STAGE/v1" "$STAGE/v3" > "$STAGE/merged" || continue
+    cp "$STAGE/merged" "$p" && git add -- "$p" || { fail "could not write $p"; continue; }
+    unset "CONFLICTED[$p]"
   done
 }
 
+if [ "$MODE" = pins ]; then
+  mapfile -t STALE < <(stale_lines)
+  for p in "${STALE[@]}"; do set_lines "$p" "$p" || fail "could not update $p"; done
+  p=.claude/docs/model-tiers.md
+  if [ -z "${ABSENT[$p]:-}" ]; then cmp -s "$STAGE/x/$p" "$p" || cp "$STAGE/x/$p" "$p" || fail "could not write $p"; fi
+  [ "$FAILS" -eq 0 ] || exit 1
+  echo "convert: applied $UE_PINS_FILE to the files on disk; nothing staged"
+  exit 0
+fi
+if [ "$MODE" = convert ] && [ "${#CONFLICTED[@]}" -gt 0 ]; then resolve_line_conflicts; read_ix; fi
 mapfile -t DIFF < <(differing)
-mapfile -t STALE < <(stale_pins)
+mapfile -t STALE < <(stale_lines)
 
 # Everything upstream keeps under .github/ goes too (its code owners, funding,
 # issue and pull-request templates, and any workflow it adds); this variant's
@@ -544,20 +603,29 @@ if [ "$MODE" = convert ]; then
       mkdir -p "$(dirname "$p")" && cp "$STAGE/x/$p" "$p" && git add -- "$p" || fail "could not write $p"
     fi
   done
+  # The staged copy and the file on disk are edited separately, so changes you
+  # have not staged stay in the file, and stay unstaged.
   for p in "${STALE[@]}"; do
-    git show ":$p" > "$STAGE/pin"
-    ue_fm_set "$STAGE/pin" model "${UP_M[$p]:-}" && ue_fm_set "$STAGE/pin" effort "${UP_E[$p]:-}" \
-      && cp "$STAGE/pin" "$p" && git add -- "$p" || fail "could not reset the model/effort lines of $p"
+    read -r filemode _ < <(git ls-files -s -- "$p")
+    git show ":$p" > "$STAGE/pin" && set_lines "$STAGE/pin" "$p" \
+      && sha="$(git hash-object -w --no-filters "$STAGE/pin")" \
+      && git update-index --cacheinfo "$filemode,$sha,$p" || { fail "could not set the model, effort or tier line of $p"; continue; }
+    [ ! -f "$p" ] || set_lines "$p" "$p" || fail "could not update $p on disk"
   done
+  # Without this, git sees those files as changed and refuses to abort a merge.
+  [ "${#STALE[@]}" -eq 0 ] || git update-index -q --refresh >/dev/null
+  # The lines just set come from this file, so it belongs in the same commit.
+  git add -- "$UE_PINS_FILE" || fail "could not stage $UE_PINS_FILE"
   if [ "$RECORDED" != "$BASE" ]; then
     { echo "# The upstream commit tools/ue/convert.sh last built from. Written by convert.sh."
       echo "$BASE $(git describe --tags --always "$BASE" 2>/dev/null)"; } > "$UE_BASE_FILE" \
       && git add -- "$UE_BASE_FILE" || fail "could not write $UE_BASE_FILE"
   fi
-  printf 'convert: built %s edited file(s) from upstream %s and %s generated; removed %s file(s) the variant drops; rewrote %s; reset %s stale pin(s)\n' \
+  printf 'convert: built %s edited file(s) from upstream %s and %s generated; removed %s file(s) the variant drops; rewrote %s; set the model, effort or tier line of %s\n' \
     "${#OVERLAY[@]}" "$BSHORT" "${#GENERATED[@]}" "$DELETED" "${#DIFF[@]}" "${#STALE[@]}"
   mapfile -t DIFF < <(differing)
-  STALE=()
+  read_ix
+  mapfile -t STALE < <(stale_lines)
 fi
 
 # --- Checks ------------------------------------------------------------------------
@@ -568,9 +636,10 @@ if [ "${#DIFF[@]}" -gt 0 ]; then
   echo "  If you changed lib.sh or convert.sh, run bash tools/ue/convert.sh and commit." >&2
   echo "  If you edited one of them by hand, move the change into tools/ue/convert.sh." >&2
 fi
-for p in "${STALE[@]}"; do
-  fail "$p: model '${IX_M[$p]:-}' / effort '${IX_E[$p]:-}' differ from upstream's ('${UP_M[$p]:-}' / '${UP_E[$p]:-}'), and it is not in the lib.sh lists"
-done
+if [ "${#STALE[@]}" -gt 0 ]; then
+  fail "the model, effort or tier line is not what $UE_PINS_FILE, or else upstream $BSHORT, says: ${STALE[*]}"
+  echo "  Change a model or effort with update-agent.sh, or edit $UE_PINS_FILE, then run bash tools/ue/convert.sh and commit." >&2
+fi
 # Upstream's author is named only in README.md's Credit section (checked when it
 # is built) and in the files UE_NAME_OK lists: a new mention upstream adds, or a
 # link form unlink_upstream cannot rewrite, stops here instead of spreading.

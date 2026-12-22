@@ -16,12 +16,10 @@ ue_die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 UE_VERSION="5.8"
 UE_LANGUAGE="C++ (primary), Blueprint (secondary)"
 
-# Model and effort overrides (these started as PR #7). Every other skill and
-# agent keeps upstream's model: and effort: lines; convert.sh enforces that.
-UE_OPUS_SKILLS=(brainstorm code-review create-architecture create-epics create-stories
-                design-review design-system tech-debt vertical-slice)
-UE_OPUS_AGENTS=(lead-programmer)
-UE_XHIGH_AGENTS=(creative-director producer technical-director)
+# Model and effort pins, one row per skill or agent; update-agent.sh writes them.
+# Every other skill and agent keeps upstream's model: and effort: lines;
+# convert.sh enforces that.
+UE_PINS_FILE="tools/ue/model-pins.tsv"
 UE_SONNET_MODEL_ID="claude-sonnet-5-5"
 UE_SONNET_EFFORT="high"
 
@@ -97,7 +95,6 @@ UE_BASE_FILE="tools/ue/upstream-base"
 # `convert.sh --check` (and sync.sh refuses to run) instead of being lost.
 # ---------------------------------------------------------------------------
 ue_overlay_files() {
-  local s a
   printf '%s\n' \
     CLAUDE.md \
     UPGRADING.md \
@@ -108,12 +105,28 @@ ue_overlay_files() {
     .claude/skills/setup-engine/references/7.5-scaffold.md \
     .claude/docs/agent-roster.md \
     .claude/docs/model-tiers.md \
-    .claude/docs/director-gates/lp-code-review.md \
-    .claude/docs/director-gates/lp-feasibility.md \
-    studio-tests/catalog.yaml \
-    studio-tests/agents/leads/lead-programmer.md
-  for s in "${UE_OPUS_SKILLS[@]}"; do printf '.claude/skills/%s/SKILL.md\n' "$s"; done
-  for a in "${UE_OPUS_AGENTS[@]}" "${UE_XHIGH_AGENTS[@]}"; do printf '.claude/agents/%s.md\n' "$a"; done
+    studio-tests/catalog.yaml
+}
+
+# Read UE_PINS_FILE into PIN_M and PIN_E, keyed by the skill's or agent's path.
+declare -A PIN_M=() PIN_E=()
+ue_load_pins() {
+  local line type name model effort extra p n=0
+  [ -f "$UE_PINS_FILE" ] || ue_die "$UE_PINS_FILE is missing"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1)); line="${line%$'\r'}"
+    case "$line" in ''|'#'*) continue ;; esac
+    IFS=$'\t' read -r type name model effort extra <<< "$line"
+    case "$type" in
+      skill) p=".claude/skills/$name/SKILL.md" ;;
+      agent) p=".claude/agents/$name.md" ;;
+      *) p="" ;;
+    esac
+    case "$effort" in -|inherit|low|medium|high|xhigh|max) ;; *) p="" ;; esac
+    [ -n "$p" ] && [[ $name =~ ^[A-Za-z0-9_-]+$ ]] && [[ $model =~ ^[^[:space:]]+$ ]] && [ -z "$extra" ] \
+      || ue_die "$UE_PINS_FILE line $n is not \"skill|agent<TAB>name<TAB>model<TAB>effort\": $line"
+    PIN_M["$p"]="$model"; PIN_E["$p"]="$effort"
+  done < "$UE_PINS_FILE"
 }
 
 # 0 when a path is one UE_DENY removes.
@@ -253,15 +266,50 @@ ue_replace_text() {
   return "$rc"
 }
 
-# Print "path<TAB>model<TAB>effort" for every skill and agent file in a tree:
-# a commit, or the index when the first argument is --cached.
+# git grep -n over a tree: the index (--cached), the files on disk (--worktree)
+# or a commit. Prints "path:line:text" for all three.
+ue_tree_grep() {
+  local src="$1" re="$2"; shift 2
+  case "$src" in
+    --cached) git grep --cached -n -E -e "$re" -- "$@" 2>/dev/null ;;
+    --worktree) git grep -n -E -e "$re" -- "$@" 2>/dev/null ;;
+    *) git grep -n -E -e "$re" "$src" -- "$@" 2>/dev/null | sed "s|^$src:||" ;;
+  esac
+}
+
+# Print "path<TAB>agent<TAB>model" for every upstream doc that names an agent's
+# tier: the header line of a director gate and the static assertion in an
+# agent's test spec. The model is in lower case.
+ue_tier_docs() {
+  ue_tree_grep "$1" '^Agent: `[^`]+` \| Model tier: |Model tier is `[^`]+` — frontmatter' \
+    '.claude/docs/director-gates/*.md' 'studio-tests/agents/*.md' | awk -F: '
+    {
+      path = $1; text = substr($0, length($1) + length($2) + 3); sub(/\r$/, "", text)
+      split(text, q, "`")
+      if (path ~ /^studio-tests\//) { agent = path; sub(/.*\//, "", agent); sub(/\.md$/, "", agent); m = q[2] }
+      else {
+        agent = q[2]; m = text; sub(/.*Model tier: /, "", m)
+        if (m ~ /^session \(inherit\)/) m = "inherit"; else sub(/ .*/, "", m)
+      }
+      printf "%s\t%s\t%s\n", path, agent, tolower(m)
+    }'
+}
+
+# Write an agent's model into one of those docs.
+ue_set_tier() {
+  local x="$1" m="$2" label
+  case "$m" in inherit) label="session (inherit)" ;; opus*|sonnet*|haiku*|fable*) label="${m^}" ;; *) label="$m" ;; esac
+  sed -i -E \
+    -e "s#^(Agent: \`[^\`]+\` \| Model tier: )(session \(inherit\)|[^ ]+)#\1$label#" \
+    -e "s#Model tier is \`[^\`]+\` — frontmatter \`model:\` reads exactly \`[^\`]+\`#Model tier is \`$m\` — frontmatter \`model:\` reads exactly \`$m\`#" "$x"
+}
+
+# Print "path|model|effort" for every skill and agent file in a tree (--cached,
+# --worktree or a commit). Not tabs: a file can have either line without the
+# other, and bash's read drops an empty field between tabs.
 ue_pins() {
-  local src="$1" out
-  if [ "$src" = --cached ]; then
-    out="$(git grep --cached -n -E '^(---[[:space:]]*$|model:|effort:)' -- '.claude/skills/*/SKILL.md' '.claude/agents/*.md' 2>/dev/null)"
-  else
-    out="$(git grep -n -E '^(---[[:space:]]*$|model:|effort:)' "$src" -- '.claude/skills/*/SKILL.md' '.claude/agents/*.md' 2>/dev/null | sed "s|^$src:||")"
-  fi
+  local out
+  out="$(ue_tree_grep "$1" '^(---[[:space:]]*$|model:|effort:)' '.claude/skills/*/SKILL.md' '.claude/agents/*.md')"
   printf '%s\n' "$out" | awk -F: '
     NF < 3 { next }
     {
@@ -273,6 +321,6 @@ ue_pins() {
       if (text ~ /^model:/)  { m = text; sub(/^model:[[:space:]]*/, "", m) }
       if (text ~ /^effort:/) { e = text; sub(/^effort:[[:space:]]*/, "", e) }
     }
-    function flush() { if (cur != "") printf "%s\t%s\t%s\n", cur, m, e }
+    function flush() { if (cur != "") printf "%s|%s|%s\n", cur, m, e }
     END { flush() }'
 }
