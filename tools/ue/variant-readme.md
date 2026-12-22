@@ -31,6 +31,20 @@ To update later: `git -C ccgs-ue pull`, then run the install again. It updates t
 files you have not changed, merges the ones you have, and never touches your own
 skills, agents or settings.
 
+## Change an agent's or skill's model and effort
+
+```bash
+./update-agent.sh                                  # show every agent and skill
+./update-agent.sh agents --update "producer,writer" --model opus --effort high
+./update-agent.sh skills --update "code-review" --model sonnet
+./update-agent.sh all --reset                      # everything on the session's model and effort
+./update-agent.sh all --reset-effort-only          # keeps the models; --reset-model-only keeps the efforts
+```
+
+`./update-agent.sh --help` lists the rest. Run it here and commit the result, or run
+it in your UE project to change that project only. How it fits with upstream
+syncs: [`.claude/docs/ue-variant.md`](.claude/docs/ue-variant.md#model-and-effort).
+
 {{UPSTREAM_CONFIGURATION}}
 
 ## How it stays current

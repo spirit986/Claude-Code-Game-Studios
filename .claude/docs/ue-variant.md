@@ -56,13 +56,17 @@ branch last merged, then edited:
 | `.claude/skills/setup-engine/SKILL.md` | Unreal description, and no arguments means `/setup-engine unreal 5.8` instead of the Web default |
 | `.claude/skills/setup-engine/references/7.5-scaffold.md` | The `.uproject` must sit at the repo root |
 | `.claude/hooks/update-check.sh` | The new-release notice sends you to this repository and `install.sh`, not to upstream's upgrade steps |
-| `.claude/settings.json`, 9 skills, 4 agents | Model and effort (below) |
+| `.claude/settings.json` | Sonnet's effort (below) |
 | `.claude/docs/model-tiers.md` | A generated summary of this tree's tiers at the top |
 | `.claude/docs/agent-roster.md` | The Godot and Unity agents removed |
-| `director-gates/lp-*.md`, the `lead-programmer` test spec | `lead-programmer` on Opus |
 | `studio-tests/catalog.yaml` | The deleted agents' entries removed |
 | `UPGRADING.md` | Its upgrade strategies, which merge or copy upstream into a project, replaced by a pointer to `install.sh`, and the release sections' steps for those strategies (`git checkout template/main -- …` and the *Strategy A* notes) removed; the rest of the release sections stays |
 | `UPGRADING.md`, `CHANGELOG.md` | Upstream's links to itself become plain text: "upstream #N" for an issue or pull request |
+
+**Set line by line by `tools/ue/convert.sh`:** the `model:` and `effort:` lines of
+every skill and agent (from `tools/ue/model-pins.tsv`, else upstream's), and the
+line that names an agent's tier in its director gates and test spec. The rest of
+those files is not rebuilt, so your own edits to them survive a sync.
 
 **Generated:** `README.md`, from `tools/ue/variant-readme.md`: what this variant
 is, how to install and update it, the Configuration section of upstream's
@@ -74,7 +78,8 @@ README, and the credit to the upstream author. Edit the template, never
 check and `/start` warning). `convert.sh --check` fails on any other mention,
 so one a new release adds stops the sync until `convert.sh` rewrites it.
 
-**Added:** `tools/ue/`, `.github/workflows/upstream-sync.yml` and this file.
+**Added:** `update-agent.sh`, `tools/ue/`, `.github/workflows/upstream-sync.yml` and
+this file.
 
 **Hand edits in upstream files:** 45 lines of UE 5.8 notes in five
 `docs/engine-reference/unreal/` files (`PLUGINS.md`, `breaking-changes.md`,
@@ -83,18 +88,37 @@ changes the same lines, the sync stops and lists them for you.
 
 ## Model and effort
 
+`update-agent.sh`, at the repository root, shows and changes them:
+
+```bash
+./update-agent.sh                                  # every agent, then every skill
+./update-agent.sh --list-agents "producer,writer"
+./update-agent.sh agents --update "producer,writer" --model opus --effort high
+./update-agent.sh skills --update "code-review" --effort high   # keeps the model
+./update-agent.sh agents --reset-all               # back to the session's; also: skills, all
+./update-agent.sh all --reset-effort-only          # keeps the models; --reset-model-only keeps the efforts
+./update-agent.sh --help
+```
+
+It edits the files, records the change in `tools/ue/model-pins.tsv` and refreshes
+the docs that name a tier. Commit all of it together. Do not edit a `model:` or
+`effort:` line by hand: `convert.sh --check` fails on one that `model-pins.tsv`
+does not have, and `sync.sh` then refuses to run.
+
+What this variant started with:
+
 | What | Upstream | Here | Set in |
 |---|---|---|---|
 | Sonnet's effort | `medium`, Claude Code's default | `high` | `.claude/settings.json`: `modelSettings` → `claude-sonnet-5-5` → `effortLevel` |
-| `creative-director`, `producer`, `technical-director` | Your session's level | `xhigh` | `effort: xhigh` in each agent file |
-| `lead-programmer` | Sonnet | Opus | `model: opus` in its agent file |
-| `/brainstorm`, `/code-review`, `/create-architecture`, `/create-epics`, `/create-stories`, `/design-review`, `/design-system`, `/tech-debt`, `/vertical-slice` | Sonnet | Opus | `model: opus` in each `SKILL.md` |
+| `creative-director`, `producer`, `technical-director` | Your session's level | `xhigh` | `model-pins.tsv` |
+| `lead-programmer` | Sonnet | Opus | `model-pins.tsv` |
+| `/brainstorm`, `/code-review`, `/create-architecture`, `/create-epics`, `/create-stories`, `/design-review`, `/design-system`, `/tech-debt`, `/vertical-slice` | Sonnet | Opus | `model-pins.tsv` |
 
-The lists live in `tools/ue/lib.sh` (`UE_OPUS_SKILLS`, `UE_OPUS_AGENTS`,
-`UE_XHIGH_AGENTS`, `UE_SONNET_MODEL_ID`, `UE_SONNET_EFFORT`). Every other skill
-and agent keeps upstream's `model:` and `effort:` lines: take a name off a list,
-run `convert.sh`, and that file goes back to upstream's value. The summary at the
-top of `model-tiers.md` is generated from the tree; the lists below it describe
+`model-pins.tsv` has one row per skill or agent you have set; every other one
+keeps upstream's lines. Delete a row, run `bash tools/ue/convert.sh`, and that file
+goes back to upstream's value. Sonnet's effort is `UE_SONNET_MODEL_ID` and
+`UE_SONNET_EFFORT` in `tools/ue/lib.sh`. The summary at the top of
+`model-tiers.md` is generated and always current; the lists below it describe
 upstream.
 
 - Effort is set separately from the model. Claude Code's default is `medium` on
@@ -183,6 +207,7 @@ committed `HEAD`, so check out `unreal-engine` and pull first.
 | `project.yaml`, `technical-preferences.md`, the three registries | Added once, then never replaced: your skills write them. When `project.yaml` has no engine, `engine.name: Unreal`, the version and the Unreal specialists are added to it |
 | `.gitignore`, `.gitattributes` | Your files; a marked CCGS block is added and kept current. The LF rules in it keep the hooks working on Windows |
 | `LICENSE` | Copied as `.claude/CCGS-LICENSE.txt`: the MIT licence asks for its notice in every copy |
+| `update-agent.sh` | Added to the project's root and kept current. Run there, it changes that project only, and later installs merge with your change |
 | `README.md`, `CHANGELOG.md`, `UPGRADING.md`, `.github/`, `tools/` | Not copied |
 | `studio-tests/` | Only with `--with-studio-tests`, which later updates remember; `--without-studio-tests` stops it |
 | Anything it did not install | Never touched: your own skills and agents, `settings.local.json`, agent memory |
