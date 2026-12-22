@@ -90,7 +90,8 @@ read_pins() {
 
 # Print rows from stdin under a header of tab-separated column names. Always one
 # tab between columns. On a terminal the columns are also padded so they line up,
-# and a "What it does" column wraps inside its own space.
+# and a "What it does" column gets one more tab before it and wraps inside its
+# own space.
 print_table() {
   awk -F '\t' -v head="$1" -v pad="$TTY" -v width="${WIDTH:-0}" '
     BEGIN { n = 1; row[1] = head; cols = split(head, c, "\t") }
@@ -98,10 +99,13 @@ print_table() {
     END {
       for (i = 1; i <= n; i++) { split(row[i], c, "\t"); for (j = 1; j < cols; j++) if (length(c[j]) > w[j]) w[j] = length(c[j]) }
       for (j = 1; j < cols; j++) start = int((start + w[j]) / 8) * 8 + 8
+      gap = (pad && cols > 4) ? "\t" : ""
+      if (gap != "") start += 8
       room = (pad && cols > 4 && width - start >= 30) ? width - start : 0
       for (i = 1; i <= n; i++) {
         split(row[i], c, "\t")
         for (j = 1; j < cols; j++) printf "%s\t", (pad ? sprintf("%-" w[j] "s", c[j]) : c[j])
+        printf "%s", gap
         if (!room) { print c[cols]; continue }
         k = split(c[cols], word, " "); line = word[1]
         for (j = 2; j <= k; j++) {
