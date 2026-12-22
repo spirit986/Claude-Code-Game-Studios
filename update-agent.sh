@@ -14,10 +14,13 @@
 #   ./update-agent.sh agents --reset-all
 #   ./update-agent.sh skills --reset-all
 #   ./update-agent.sh all --reset
+#   ./update-agent.sh all --reset-effort-only          the models stay; also: agents, skills
+#   ./update-agent.sh all --reset-model-only           the efforts stay; also: agents, skills
 #
 # --model   opus, sonnet, haiku, fable, inherit, or a full ID such as claude-opus-5-6
 # --effort  low, medium, high, xhigh, max, or inherit
-# Leave one of them out and it stays as it is. A reset sets both to inherit.
+# Leave one of them out and it stays as it is. --reset and --reset-all set both
+# to inherit; the -only switches set just the one they name.
 #
 # inherit means the file pins nothing. Model: the session's. Effort: the
 # session's too, or, on a model other than the session's, the level saved for
@@ -219,7 +222,7 @@ value() { [ "$2" -ge 2 ] && [ -n "$3" ] && [ "${3#--}" = "$3" ] || die "$1 needs
 while [ $# -gt 0 ]; do
   case "$1" in
     agents|skills|all) [ -z "$SCOPE" ] || die "say agents, skills or all once"; SCOPE="$1" ;;
-    --list-all-agents|--list-all-skills|--reset|--reset-all) act "$1" ;;
+    --list-all-agents|--list-all-skills|--reset|--reset-all|--reset-effort-only|--reset-model-only) act "$1" ;;
     --list-agents|--list-skills|--update) act "$1"; value "$1" $# "${2:-}"; NAMES="$2"; shift ;;
     --model) value "$1" $# "${2:-}"; MODEL="$2"; shift ;;
     --effort) value "$1" $# "${2:-}"; EFFORT="$2"; shift ;;
@@ -233,9 +236,9 @@ case "$ACTION" in
   --update)
     case "$SCOPE" in agents|skills) ;; *) die "say which: agents --update ... or skills --update ..." ;; esac
     [ -n "$MODEL$EFFORT" ] || die "--update needs --model, --effort or both" ;;
-  --reset|--reset-all)
+  --reset*)
     [ -n "$SCOPE" ] || die "say what to reset: agents, skills or all"
-    [ -z "$MODEL$EFFORT" ] || die "$ACTION sets both to inherit; use --update to set a model or effort" ;;
+    [ -z "$MODEL$EFFORT" ] || die "$ACTION sets values to inherit; use --update to set a model or effort" ;;
   *)
     [ -z "$SCOPE$MODEL$EFFORT" ] || die "nothing to do: add --update \"name,name\" or --reset-all (try --help)" ;;
 esac
@@ -259,9 +262,11 @@ case "$ACTION" in
   --list-skills) pick skill "$NAMES" ;;
   --update) pick "${SCOPE%s}" "$NAMES" ;;
   --reset|--reset-all) pick_all "${SCOPE%s}"; MODEL=inherit; EFFORT=inherit ;;
+  --reset-effort-only) pick_all "${SCOPE%s}"; EFFORT=inherit ;;
+  --reset-model-only) pick_all "${SCOPE%s}"; MODEL=inherit ;;
 esac
 case "$ACTION" in
-  --update|--reset|--reset-all)
+  --update|--reset*)
     [ "$BAD" -eq 0 ] || die "nothing was changed"
     change ;;
   *)

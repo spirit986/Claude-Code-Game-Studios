@@ -35,6 +35,7 @@ skills, agents or settings.
 ./update-agent.sh agents --update "producer,writer" --model opus --effort high
 ./update-agent.sh skills --update "code-review" --model sonnet
 ./update-agent.sh all --reset                      # everything on the session's model and effort
+./update-agent.sh all --reset-effort-only          # keeps the models; --reset-model-only keeps the efforts
 ```
 
 `./update-agent.sh --help` lists the rest. Run it here and commit the result, or run

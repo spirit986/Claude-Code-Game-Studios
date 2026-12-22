@@ -96,6 +96,7 @@ changes the same lines, the sync stops and lists them for you.
 ./update-agent.sh agents --update "producer,writer" --model opus --effort high
 ./update-agent.sh skills --update "code-review" --effort high   # keeps the model
 ./update-agent.sh agents --reset-all               # back to the session's; also: skills, all
+./update-agent.sh all --reset-effort-only          # keeps the models; --reset-model-only keeps the efforts
 ./update-agent.sh --help
 ```
 
