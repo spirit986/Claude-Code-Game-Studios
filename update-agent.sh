@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # update-agent.sh: show or change the model and effort of the agents and skills.
 #
-# Show (a tab-separated table):
+# Show (a tab-separated table: type, name, model, effort and what it does):
 #   ./update-agent.sh                                  all agents, then all skills
 #   ./update-agent.sh --list-all-agents
 #   ./update-agent.sh --list-all-skills
@@ -37,7 +37,8 @@ export LC_ALL=C
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 PINS=tools/ue/model-pins.tsv
-TTY=0; [ -t 1 ] && TTY=1
+TTY=0; WIDTH=0
+if [ -t 1 ]; then TTY=1; WIDTH="$(stty size 2>/dev/null < /dev/tty | cut -d' ' -f2)"; fi
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 usage() { awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]##*/}"; }
@@ -50,21 +51,34 @@ for f in .claude/agents/*.md; do n="${f##*/}"; n="${n%.md}"; AGENTS+=("$n"); FIL
 for f in .claude/skills/*/SKILL.md; do n="${f%/SKILL.md}"; n="${n##*/}"; SKILLS+=("$n"); FILE["skill/$n"]="$f"; done
 [ "${#FILE[@]}" -gt 0 ] || die "no agents or skills under $PWD/.claude"
 
-# Print "type<TAB>name<TAB>model<TAB>effort" for each file, from its opening ---
-# block. A line that is not there prints as inherit, which is what it means.
+# Print "type<TAB>name<TAB>model<TAB>effort<TAB>description" for each file, from
+# its opening --- block. A model: or effort: line that is not there prints as
+# inherit, which is what it means.
 read_pins() {
   [ $# -gt 0 ] || return 0
   awk '
-    function flush() { if (type != "") printf "%s\t%s\t%s\t%s\n", type, name, model, effort }
+    # A YAML value as plain text on one line: quoted, bare, or a > or | block.
+    function plain(s, q) {
+      gsub(/[[:space:]]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); sub(/^[>|][-+0-9]* /, "", s)
+      q = substr(s, 1, 1)
+      if (length(s) < 2 || q != substr(s, length(s))) return s
+      if (q == "\"") { s = substr(s, 2, length(s) - 2); gsub(/\\"/, "\"", s) }
+      else if (q == "\047") { s = substr(s, 2, length(s) - 2); gsub(/\047\047/, "\047", s) }
+      return s
+    }
+    function flush() { if (type != "") printf "%s\t%s\t%s\t%s\t%s\n", type, name, model, effort, plain(what) }
     FNR == 1 {
       flush()
       k = split(FILENAME, part, "/")
       if (part[k] == "SKILL.md") { type = "skill"; name = part[k - 1] }
       else { type = "agent"; name = part[k]; sub(/\.md$/, "", name) }
-      model = effort = "inherit"
+      model = effort = "inherit"; what = ""; in_what = 0
       fm = ($0 ~ /^---[[:space:]]*$/); next
     }
     fm && /^---[[:space:]]*$/ { fm = 0 }
+    fm && in_what && /^[[:space:]]/ { what = what " " $0; next }
+    { in_what = 0 }
+    fm && /^description:/ { what = $0; sub(/^description:/, "", what); in_what = 1 }
     fm && /^(model|effort):/ {
       v = $0
       sub(/^[a-z]+:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v)
@@ -74,18 +88,27 @@ read_pins() {
     END { flush() }' "$@"
 }
 
-# Print rows from stdin under a header. Always one tab between columns; on a
-# terminal the columns are also padded, so they line up.
+# Print rows from stdin under a header of tab-separated column names. Always one
+# tab between columns. On a terminal the columns are also padded so they line up,
+# and a "What it does" column wraps inside its own space.
 print_table() {
-  awk -F '\t' -v pad="$TTY" '
-    BEGIN { n = 1; row[1] = "Type\tName\tModel\tEffort" }
+  awk -F '\t' -v head="$1" -v pad="$TTY" -v width="${WIDTH:-0}" '
+    BEGIN { n = 1; row[1] = head; cols = split(head, c, "\t") }
     { row[++n] = $0 }
     END {
-      for (i = 1; i <= n; i++) { split(row[i], c, "\t"); for (j = 1; j < 4; j++) if (length(c[j]) > w[j]) w[j] = length(c[j]) }
+      for (i = 1; i <= n; i++) { split(row[i], c, "\t"); for (j = 1; j < cols; j++) if (length(c[j]) > w[j]) w[j] = length(c[j]) }
+      for (j = 1; j < cols; j++) start = int((start + w[j]) / 8) * 8 + 8
+      room = (pad && cols > 4 && width - start >= 30) ? width - start : 0
       for (i = 1; i <= n; i++) {
         split(row[i], c, "\t")
-        for (j = 1; j < 4; j++) printf "%s\t", (pad ? sprintf("%-" w[j] "s", c[j]) : c[j])
-        print c[4]
+        for (j = 1; j < cols; j++) printf "%s\t", (pad ? sprintf("%-" w[j] "s", c[j]) : c[j])
+        if (!room) { print c[cols]; continue }
+        k = split(c[cols], word, " "); line = word[1]
+        for (j = 2; j <= k; j++) {
+          if (length(line) + 1 + length(word[j]) < room) line = line " " word[j]
+          else { print line; printf "%" start "s", ""; line = word[j] }
+        }
+        print line
       }
     }'
 }
@@ -161,7 +184,7 @@ record_pins() {
 # --- Change TARGETS to MODEL and EFFORT --------------------------------------------
 change() {
   local before after changed type name m e failed=0 log
-  before="$(target_pins)"
+  before="$(target_pins | cut -f1-4)"
   while IFS=$'\t' read -r type name m e; do
     if [ -n "$MODEL" ] && [ "$MODEL" != "$m" ]; then m="$MODEL"; else m=""; fi
     if [ -n "$EFFORT" ] && [ "$EFFORT" != "$e" ]; then e="$EFFORT"; else e=""; fi
@@ -169,11 +192,11 @@ change() {
     set_pins "${FILE["$type/$name"]}" "$m" "$e" || { printf 'ERROR: could not update %s\n' "${FILE["$type/$name"]}" >&2; failed=$((failed + 1)); }
   done <<< "$before"
   # The table comes from reading the files again, so it shows what is in them.
-  after="$(target_pins)"
+  after="$(target_pins | cut -f1-4)"
   changed="$(paste <(printf '%s\n' "$before") <(printf '%s\n' "$after") | awk -F '\t' '
     function step(a, b) { return a == b ? a : a " -> " b }
     $3 != $7 || $4 != $8 { printf "%s\t%s\t%s\t%s\n", $1, $2, step($3, $7), step($4, $8) }')"
-  if [ -n "$changed" ]; then printf '%s\n' "$changed" | print_table
+  if [ -n "$changed" ]; then printf '%s\n' "$changed" | print_table $'Type\tName\tModel\tEffort'
   elif [ "$failed" -eq 0 ]; then echo "Nothing to change: already set." >&2; fi
   [ "$failed" -eq 0 ] || die "$failed file(s) could not be updated. Fix the cause and run the same command again."
 
@@ -238,6 +261,6 @@ case "$ACTION" in
     [ "$BAD" -eq 0 ] || die "nothing was changed"
     change ;;
   *)
-    [ "${#TARGETS[@]}" -eq 0 ] || target_pins | print_table
+    [ "${#TARGETS[@]}" -eq 0 ] || target_pins | print_table $'Type\tName\tModel\tEffort\tWhat it does'
     [ "$BAD" -eq 0 ] || exit 1 ;;
 esac
